@@ -325,7 +325,7 @@ def artifacts_build(
     ci = _get_ci_context()
     pro_passphrase = (
         _get_pro_passphrase()
-        if ci is not None and any(rock.pro is not None for rock in plan.rocks)
+        if ci is not None and any(rock.pro is not None for rock in rocks_to_build)
         else None
     )
 
@@ -1003,9 +1003,9 @@ def _decrypt_encrypted_rocks(
             msg = f"Encrypted rock '{rock.name}' has no artifact name to download."
             raise ConfigurationError(msg)
         artifact_dir = _safe_artifact_dir(root, build.artifact)
-        encrypted_files = sorted(artifact_dir.glob("*.rock.gpg"))
+        encrypted_files = sorted(artifact_dir.rglob("*.rock.gpg"))
         if not encrypted_files:
-            if any(artifact_dir.glob("*.rock")):
+            if any(artifact_dir.rglob("*.rock")):
                 continue
             msg = (
                 f"Encrypted rock '{rock.name}' was not found under {artifact_dir}. "

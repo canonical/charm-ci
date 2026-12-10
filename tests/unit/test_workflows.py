@@ -6,6 +6,7 @@
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 _ROOT = Path(__file__).parents[2]
 _VERBOSE_SPREAD_WORKFLOWS = (
@@ -48,21 +49,36 @@ def test_build_workflow_declares_ubuntu_pro_secrets() -> None:
     assert "environment: ${{ inputs.environment || null }}" in workflow
 
 
-def test_pro_rock_builds_skip_cache_and_detach_token() -> None:
-    """Pro rocks never reuse the rock cache and always detach after the job."""
-    workflow = (_ROOT / ".github/workflows/build-artifacts.yml").read_text()
-
-    assert workflow.count("matrix.pro-services == ''") >= 4  # noqa: PLR2004
-    assert "if: always() && steps.attach-pro.outputs.attached_by_us == 'true'" in workflow
-    assert "sudo pro detach --assume-yes" in workflow
+def _build_steps() -> dict[str, dict[str, object]]:
+    """Return the build job's steps keyed by name."""
+    workflow = YAML(typ="safe").load(_ROOT / ".github/workflows/build-artifacts.yml")
+    return {step["name"]: step for step in workflow["jobs"]["build"]["steps"]}
 
 
-def test_pro_rock_uploads_only_encrypted_artifact() -> None:
-    """Pro rocks are uploaded as .rock.gpg, never as a plaintext .rock."""
-    workflow = (_ROOT / ".github/workflows/build-artifacts.yml").read_text()
+def test_pro_rock_build_workflow_invariants() -> None:
+    """Pro rocks skip cache/GHCR, upload only ciphertext, and always detach."""
+    steps = _build_steps()
 
-    assert "Upload encrypted Pro rock" in workflow
-    assert "**/*.rock.gpg" in workflow
+    for step_name in (
+        "Compute rock cache metadata",
+        "Restore rock cache",
+        "Login to GHCR",
+        "Save rock cache",
+    ):
+        assert "matrix.pro-services == ''" in steps[step_name]["if"]
+
+    encrypted_upload = steps["Upload encrypted Pro rock"]
+    assert "matrix.pro-services != ''" in encrypted_upload["if"]
+    assert encrypted_upload["with"]["path"].endswith("**/*.rock.gpg")
+
+    plaintext_upload = steps["Upload ${{ matrix.type }} ${{ matrix.name }}"]
+    assert "matrix.pro-services == ''" in plaintext_upload["if"]
+    assert plaintext_upload["with"]["path"].endswith("**/*.${{ matrix.type }}")
+
+    assert steps["Detach Ubuntu Pro"]["if"] == (
+        "always() && steps.attach-pro.outputs.attached_by_us == 'true'"
+    )
+    assert 'command -v "$tool"' in steps["Attach Ubuntu Pro"]["run"]
 
 
 def test_integration_test_forwards_ubuntu_pro_secrets() -> None:

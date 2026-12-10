@@ -235,6 +235,12 @@ jobs:
           UBUNTU_PRO_ARTIFACT_PASSPHRASE: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
         run: |
           set -euo pipefail
+          for tool in pro jq gpg; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::$tool is required for Ubuntu Pro rock builds but was not found on this runner."
+              exit 1
+            fi
+          done
           if [ -z "${UBUNTU_PRO_ARTIFACT_PASSPHRASE}" ]; then
             echo "::error::UBUNTU_PRO_ARTIFACT_PASSPHRASE is required for Pro rock '${{ matrix.name }}'."
             exit 1

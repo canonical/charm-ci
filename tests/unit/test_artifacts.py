@@ -1521,6 +1521,41 @@ class TestArtifactsBuildCIMode:
 
         mock_run.assert_not_called()
 
+    def test_non_pro_charm_build_does_not_require_ci_passphrase(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A mixed repo can build a non-Pro artifact without Pro credentials."""
+        write_file(
+            tmp_path / "artifacts.yaml",
+            "version: 1\n"
+            "rocks:\n"
+            "- name: my-pro-rock\n"
+            "  rockcraft-yaml: pro-rock/rockcraft.yaml\n"
+            "  pro:\n"
+            "    services: [esm-apps]\n"
+            "charms:\n"
+            "- name: ordinary-charm\n"
+            "  charmcraft-yaml: charmcraft.yaml\n",
+        )
+        write_file(tmp_path / "charmcraft.yaml", "name: ordinary-charm\n")
+        charm_file = tmp_path / "ordinary-charm_ubuntu-24.04-amd64.charm"
+
+        def fake_run(cmd: list[str], **kwargs: object) -> SubprocessResult:
+            if "charmcraft" in cmd:
+                charm_file.write_bytes(b"fake charm")
+            return SubprocessResult(stdout="", stderr="", returncode=0)
+
+        monkeypatch.delenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", raising=False)
+        with (
+            patch("opcli.core.artifacts.run_command", side_effect=fake_run),
+            patch.dict(os.environ, self._CI_ENV, clear=False),
+        ):
+            result = artifacts_build(tmp_path, charm_names=["ordinary-charm"])
+
+        gen = load_artifacts_build(result)
+        assert [charm.name for charm in gen.charms] == ["ordinary-charm"]
+        assert gen.rocks == []
+
     def test_rock_build_pushes_to_ghcr_and_writes_image_ref(self, tmp_path: Path) -> None:
         """In CI, rock output should be a GHCR image ref, not a local file."""
         write_file(tmp_path / "rockcraft.yaml", "name: my-rock\n")
@@ -1927,12 +1962,13 @@ class TestDecryptEncryptedRocks:
             ]
         )
 
-    def test_decrypts_and_removes_ciphertext(
+    def test_decrypts_nested_artifact_and_removes_ciphertext(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         artifact_dir = tmp_path / "built-rock-pro-test-amd64"
-        artifact_dir.mkdir()
-        encrypted = artifact_dir / "pro-test_0.1_amd64.rock.gpg"
+        nested_dir = artifact_dir / "pro_rock"
+        nested_dir.mkdir(parents=True)
+        encrypted = nested_dir / "pro-test_0.1_amd64.rock.gpg"
         encrypted.write_bytes(b"ciphertext")
         monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
 
@@ -1944,7 +1980,7 @@ class TestDecryptEncryptedRocks:
         with patch("opcli.core.artifacts.run_command", side_effect=fake_run) as mock_run:
             _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
 
-        assert (artifact_dir / "pro-test_0.1_amd64.rock").read_bytes() == b"plaintext"
+        assert (nested_dir / "pro-test_0.1_amd64.rock").read_bytes() == b"plaintext"
         assert not encrypted.exists()
         assert mock_run.call_args.kwargs["stdin"] == "secret-passphrase"
 
