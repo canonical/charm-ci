@@ -44,6 +44,7 @@ _INSTALL_HINTS: dict[str, str] = {
     "go": "sudo snap install go --classic",
     "juju": "sudo snap install juju --classic",
     "lxd": "sudo snap install lxd && sudo lxd init --auto",
+    "gpg": "sudo apt-get install gnupg",
 }
 
 

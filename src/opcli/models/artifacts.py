@@ -83,6 +83,23 @@ class CharmArtifact(BaseModel):
     channel: str | None = None
 
 
+class ProConfig(BaseModel):
+    """Ubuntu Pro services requested for a rock build."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    services: list[str]
+
+    @field_validator("services")
+    @classmethod
+    def _non_empty_services(cls, v: list[str]) -> list[str]:
+        services = [service.strip() for service in v if service.strip()]
+        if not services:
+            msg = "pro.services must contain at least one Ubuntu Pro service"
+            raise ValueError(msg)
+        return services
+
+
 class RockArtifact(BaseModel):
     """A rock declared in artifacts.yaml."""
 
@@ -92,6 +109,7 @@ class RockArtifact(BaseModel):
     rockcraft_yaml: str = Field(alias="rockcraft-yaml")
     pack_dir: str | None = Field(default=None, alias="pack-dir")
     platforms: list[BuildTarget] = Field(default_factory=_default_platforms, alias="platforms")
+    pro: ProConfig | None = None
 
 
 class SnapArtifact(BaseModel):

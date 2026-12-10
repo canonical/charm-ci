@@ -70,6 +70,7 @@ _PACK_COMMANDS: dict[str, list[str]] = {
 
 _ROCKCRAFT_ENV = {"ROCKCRAFT_ENABLE_EXPERIMENTAL_EXTENSIONS": "1"}
 _CHARMCRAFT_ENV = {"CHARMCRAFT_ENABLE_EXPERIMENTAL_EXTENSIONS": "1"}
+_PRO_ARTIFACT_PASSPHRASE_ENV = "UBUNTU_PRO_ARTIFACT_PASSPHRASE"
 
 _OUTPUT_GLOBS: dict[str, str] = {
     "charm": "*.charm",
@@ -321,6 +322,13 @@ def artifacts_build(
     charms_to_build = _filter_by_name(plan.charms, charm_names, "charm")
     snaps_to_build = _filter_by_name(plan.snaps, snap_names, "snap")
 
+    ci = _get_ci_context()
+    pro_passphrase = (
+        _get_pro_passphrase()
+        if ci is not None and any(rock.pro is not None for rock in plan.rocks)
+        else None
+    )
+
     total = len(rocks_to_build) + len(charms_to_build) + len(snaps_to_build)
     parts = []
     if rocks_to_build:
@@ -339,14 +347,9 @@ def artifacts_build(
     gen_snaps = [_build_snap(s, root, attributed, build_timeout) for s in snaps_to_build]
 
     # In GitHub Actions, rewrite outputs to CI-format references.
-    ci = _get_ci_context()
     if ci is not None:
         upload_mode = _get_upload_mode()
-        if upload_mode == "registry":
-            gen_rocks = [_push_rock_to_ghcr(r, ci, root) for r in gen_rocks]
-        else:
-            # artifact mode: keep file: reference, add artifact + run-id metadata
-            gen_rocks = [_to_ci_rock_artifact(r, ci) for r in gen_rocks]
+        gen_rocks = [_to_ci_rock(r, ci, root, upload_mode, pro_passphrase) for r in gen_rocks]
         gen_charms = [_to_ci_charm(c, ci) for c in gen_charms]
         gen_snaps = [_to_ci_snap(s, ci) for s in gen_snaps]
 
@@ -376,8 +379,9 @@ def artifacts_matrix(root: Path) -> dict[str, list[dict[str, object]]]:
     The returned dict has a single key ``"include"`` whose value is a list of
     entries — one per (artifact, arch) combination.  Each entry has
     ``"name"``, ``"type"``, ``"arch"``, and ``"runner"`` keys; rock entries
-    additionally include ``"rockcraft-yaml"`` and ``"pack-dir"`` so the
-    calling workflow can locate the source directory for cache-key computation.
+    additionally include ``"rockcraft-yaml"``, ``"pack-dir"``, and
+    ``"pro-services"`` so the calling workflow can locate the source directory
+    for cache-key computation and identify Ubuntu Pro builds.
     ``runner`` is a list of GitHub runner label strings.
 
     Rocks come first, then charms, then snaps.  Within each kind, entries are
@@ -406,6 +410,7 @@ def artifacts_matrix(root: Path) -> dict[str, list[dict[str, object]]]:
                     "runner": json.dumps(build.runner or ["ubuntu-latest"]),
                     "rockcraft-yaml": rock.rockcraft_yaml,
                     "pack-dir": rock.pack_dir or "",
+                    "pro-services": ",".join(rock.pro.services) if rock.pro else "",
                 }
             )
     for charm in plan.charms:
@@ -604,6 +609,10 @@ def artifacts_fetch(  # noqa: PLR0913
         arch: Architecture to fetch.  ``None`` auto-detects the current
             machine.  ``"all"`` fetches every architecture.
 
+    Ubuntu Pro rock artifacts are downloaded and decrypted only when
+    ``UBUNTU_PRO_ARTIFACT_PASSPHRASE`` is set. Without it they are skipped,
+    so publish workflows never need the passphrase.
+
     Returns:
         Path to the updated ``artifacts.build.yaml``.
 
@@ -622,7 +631,11 @@ def artifacts_fetch(  # noqa: PLR0913
 
     if arch == _ARCH_ALL:
         return _artifacts_fetch_all_arches(
-            root, run_id, repo, wait=enable_wait, wait_timeout=effective_timeout
+            root,
+            run_id,
+            repo,
+            wait=enable_wait,
+            wait_timeout=effective_timeout,
         )
 
     effective_arch = arch if arch is not None else current_arch()
@@ -632,7 +645,12 @@ def artifacts_fetch(  # noqa: PLR0913
     else:
         status(f"Fetching artifacts for arch: {effective_arch}")
     return _artifacts_fetch_by_arch(
-        root, run_id, repo, arch=effective_arch, wait=enable_wait, wait_timeout=effective_timeout
+        root,
+        run_id,
+        repo,
+        arch=effective_arch,
+        wait=enable_wait,
+        wait_timeout=effective_timeout,
     )
 
 
@@ -727,8 +745,10 @@ def _artifacts_fetch_all_arches(
 
     # Download all artifact archives (all arches).
     generated = load_artifacts_build(gen_path)
+    _skip_pro_rocks_without_passphrase(generated, gen_path)
     seen_artifacts = _all_artifact_archives(generated)
     _download_artifact_archives(root, run_id, repo, seen_artifacts)
+    _decrypt_encrypted_rocks(root, generated, seen_artifacts)
 
     artifacts_localize(root)
     return gen_path
@@ -774,8 +794,10 @@ def _artifacts_fetch_by_arch(  # noqa: PLR0913
     gen_path = artifacts_collect(root, partial_paths)
 
     generated = load_artifacts_build(gen_path)
+    _skip_pro_rocks_without_passphrase(generated, gen_path)
     seen_artifacts = _arch_artifact_archives(generated, arch)
     _download_artifact_archives(root, run_id, repo, seen_artifacts)
+    _decrypt_encrypted_rocks(root, generated, seen_artifacts)
 
     artifacts_localize(root)
     return gen_path
@@ -956,6 +978,92 @@ def _download_artifact_archives(
         logger.info("Downloaded artifact '%s'.", name)
 
 
+def _pro_fetch_enabled() -> bool:
+    """Return whether Pro rock artifacts should be fetched and decrypted."""
+    return bool(os.environ.get(_PRO_ARTIFACT_PASSPHRASE_ENV))
+
+
+def _skip_pro_rocks_without_passphrase(generated: ArtifactsGenerated, gen_path: Path) -> None:
+    """Drop Pro rock outputs when no passphrase is available to decrypt them."""
+    if _pro_fetch_enabled() or not any(rock.pro is not None for rock in generated.rocks):
+        return
+    _skip_pro_rocks(generated)
+    dump_artifacts_build(generated, gen_path)
+    status(
+        f"Skipping Ubuntu Pro rock artifacts; set {_PRO_ARTIFACT_PASSPHRASE_ENV} to include them."
+    )
+
+
+def _skip_pro_rocks(generated: ArtifactsGenerated) -> None:
+    """Drop Pro rock build outputs so fetch does not need the passphrase."""
+    for rock in generated.rocks:
+        if rock.pro is not None:
+            rock.builds = []
+
+
+def _decrypt_encrypted_rocks(
+    root: Path, generated: ArtifactsGenerated, artifact_names: set[str]
+) -> None:
+    """Decrypt downloaded Ubuntu Pro rock artifacts."""
+    encrypted = [
+        (rock, build)
+        for rock in generated.rocks
+        for build in rock.builds
+        if build.encrypted and build.artifact in artifact_names
+    ]
+    if not encrypted:
+        return
+
+    passphrase = _get_pro_passphrase()
+    for rock, build in encrypted:
+        if not build.artifact:
+            msg = f"Encrypted rock '{rock.name}' has no artifact name to download."
+            raise ConfigurationError(msg)
+        artifact_dir = _safe_artifact_dir(root, build.artifact)
+        encrypted_files = sorted(artifact_dir.glob("*.rock.gpg"))
+        if not encrypted_files:
+            if any(artifact_dir.glob("*.rock")):
+                continue
+            msg = (
+                f"Encrypted rock '{rock.name}' was not found under {artifact_dir}. "
+                "Re-run 'opcli artifacts fetch'."
+            )
+            raise ConfigurationError(msg)
+        if len(encrypted_files) > 1:
+            msg = (
+                f"Multiple encrypted rock files found for '{rock.name}' in "
+                f"{artifact_dir}; expected exactly one."
+            )
+            raise ConfigurationError(msg)
+        _decrypt_file(encrypted_files[0], passphrase)
+        logger.info("Decrypted Ubuntu Pro rock '%s' (%s)", rock.name, build.arch)
+
+
+def _decrypt_file(path: Path, passphrase: str) -> Path:
+    """Decrypt a GPG symmetric-encrypted file and remove the ciphertext."""
+    decrypted = path.with_name(path.name.removesuffix(".gpg"))
+    run_command(
+        [
+            "gpg",
+            "--batch",
+            "--yes",
+            "--pinentry-mode",
+            "loopback",
+            "--passphrase-fd",
+            "0",
+            "-o",
+            str(decrypted),
+            "-d",
+            str(path),
+        ],
+        stdin=passphrase,
+        stream=False,
+        quiet=True,
+    )
+    path.unlink()
+    return decrypted
+
+
 def _filter_by_name[T: (RockArtifact, CharmArtifact, SnapArtifact)](
     items: list[T],
     names: list[str] | None,
@@ -976,6 +1084,22 @@ def _filter_by_name[T: (RockArtifact, CharmArtifact, SnapArtifact)](
     return [item for item in items if item.name in name_set]
 
 
+def _get_pro_passphrase() -> str:
+    """Return the Ubuntu Pro artifact encryption passphrase."""
+    passphrase = os.environ.get(_PRO_ARTIFACT_PASSPHRASE_ENV, "")
+    if not passphrase:
+        msg = f"{_PRO_ARTIFACT_PASSPHRASE_ENV} must be set to build or fetch Ubuntu Pro rocks."
+        raise ConfigurationError(msg)
+    return passphrase
+
+
+def _pro_args(rock: RockArtifact) -> list[str]:
+    """Return the rockcraft ``--pro`` argument for a Pro rock."""
+    if rock.pro is None:
+        return []
+    return [f"--pro={','.join(rock.pro.services)}"]
+
+
 def _build_rock(
     rock: RockArtifact, root: Path, attributed: set[str], build_timeout: int = 3600
 ) -> GeneratedRock:
@@ -989,6 +1113,12 @@ def _build_rock(
         msg = f"pack-dir not found: {rock.pack_dir}"
         raise ConfigurationError(msg)
 
+    if rock.pro is not None:
+        status(
+            f"Ubuntu Pro rock '{rock.name}': do not publish this image to a "
+            "public registry or CharmHub."
+        )
+
     before = _snapshot_outputs(pack_dir, "rock")
 
     with (
@@ -996,7 +1126,10 @@ def _build_rock(
         step(f"Building rock '{rock.name}' (rockcraft pack)"),
     ):
         run_command(
-            [*_PACK_COMMANDS["rock"]], cwd=str(pack_dir), env=_ROCKCRAFT_ENV, timeout=build_timeout
+            [*_PACK_COMMANDS["rock"], *_pro_args(rock)],
+            cwd=str(pack_dir),
+            env=_ROCKCRAFT_ENV,
+            timeout=build_timeout,
         )
 
     after = _snapshot_outputs(pack_dir, "rock")
@@ -1025,6 +1158,7 @@ def _build_rock(
         name=rock.name,
         **{"rockcraft-yaml": rock.rockcraft_yaml},
         builds=[RockOutput(arch=current_arch(), file=output_file)],
+        pro=rock.pro,
     )
 
 
@@ -1351,6 +1485,104 @@ def _get_upload_mode() -> str:
     return raw
 
 
+def _to_ci_rock(
+    rock: GeneratedRock,
+    ci: _CIContext,
+    root: Path,
+    upload_mode: str,
+    pro_passphrase: str | None,
+) -> GeneratedRock:
+    """Rewrite a rock output for CI, keeping Pro rocks private."""
+    if rock.pro is not None:
+        if pro_passphrase is None:
+            msg = (
+                f"{_PRO_ARTIFACT_PASSPHRASE_ENV} is required to publish Ubuntu Pro "
+                f"rock '{rock.name}' as a build artifact."
+            )
+            raise ConfigurationError(msg)
+        return _to_ci_pro_rock_artifact(rock, ci, root, pro_passphrase)
+    if upload_mode == "registry":
+        return _push_rock_to_ghcr(rock, ci, root)
+    return _to_ci_rock_artifact(rock, ci)
+
+
+def _to_ci_pro_rock_artifact(
+    rock: GeneratedRock, ci: _CIContext, root: Path, passphrase: str
+) -> GeneratedRock:
+    """Encrypt a Pro rock and return artifact-mode output."""
+    if not rock.builds:
+        msg = f"Rock '{rock.name}' has no build output to encrypt."
+        raise OpcliError(msg)
+    if len(rock.builds) > 1:
+        msg = (
+            f"Rock '{rock.name}' has {len(rock.builds)} builds — "
+            "multi-arch Pro artifact output is not supported."
+        )
+        raise OpcliError(msg)
+    build = rock.builds[0]
+    if not build.file:
+        msg = f"Rock '{rock.name}' has no local file to encrypt."
+        raise OpcliError(msg)
+
+    rock_path = Path(build.file)
+    if not rock_path.is_absolute():
+        rock_path = (root / rock_path).resolve()
+    if not rock_path.exists():
+        msg = f"Rock file not found: {rock_path}"
+        raise OpcliError(msg)
+
+    _encrypt_file(rock_path, passphrase)
+    artifact_name = f"built-rock-{rock.name}-{build.arch}"
+    logger.info(
+        "Encrypted Ubuntu Pro rock '%s' for artifact output (artifact=%s)",
+        rock.name,
+        artifact_name,
+    )
+    return GeneratedRock(
+        name=rock.name,
+        **{"rockcraft-yaml": rock.rockcraft_yaml},
+        builds=[
+            RockOutput.model_validate(
+                {
+                    "arch": build.arch,
+                    "file": build.file,
+                    "artifact": artifact_name,
+                    "run-id": ci.run_id,
+                    "encrypted": True,
+                }
+            )
+        ],
+        pro=rock.pro,
+    )
+
+
+def _encrypt_file(path: Path, passphrase: str) -> Path:
+    """Encrypt *path* with GPG symmetric encryption and remove the plaintext."""
+    encrypted = path.with_name(path.name + ".gpg")
+    run_command(
+        [
+            "gpg",
+            "--batch",
+            "--yes",
+            "--pinentry-mode",
+            "loopback",
+            "--passphrase-fd",
+            "0",
+            "--cipher-algo",
+            "AES256",
+            "-c",
+            "-o",
+            str(encrypted),
+            str(path),
+        ],
+        stdin=passphrase,
+        stream=False,
+        quiet=True,
+    )
+    path.unlink()
+    return encrypted
+
+
 def _push_rock_to_ghcr(rock: GeneratedRock, ci: _CIContext, root: Path) -> GeneratedRock:
     """Push a locally-built rock to GHCR and return an updated ``GeneratedRock``.
 
@@ -1401,6 +1633,7 @@ def _push_rock_to_ghcr(rock: GeneratedRock, ci: _CIContext, root: Path) -> Gener
         name=rock.name,
         **{"rockcraft-yaml": rock.rockcraft_yaml},
         builds=[RockOutput(arch=build.arch, image=image_ref)],
+        pro=rock.pro,
     )
 
 
@@ -1413,11 +1646,13 @@ def _to_ci_rock_artifact(rock: GeneratedRock, ci: _CIContext) -> GeneratedRock:
     """
     artifact_name = f"built-rock-{rock.name}-{rock.builds[0].arch}" if rock.builds else ""
     new_builds = [
-        RockOutput(
-            arch=b.arch,
-            file=b.file,
-            artifact=f"built-rock-{rock.name}-{b.arch}",
-            **{"run-id": ci.run_id},
+        RockOutput.model_validate(
+            {
+                "arch": b.arch,
+                "file": b.file,
+                "artifact": f"built-rock-{rock.name}-{b.arch}",
+                "run-id": ci.run_id,
+            }
         )
         for b in rock.builds
         if b.file
@@ -1434,6 +1669,7 @@ def _to_ci_rock_artifact(rock: GeneratedRock, ci: _CIContext) -> GeneratedRock:
         name=rock.name,
         **{"rockcraft-yaml": rock.rockcraft_yaml},
         builds=new_builds,
+        pro=rock.pro,
     )
 
 

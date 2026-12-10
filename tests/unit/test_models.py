@@ -11,6 +11,7 @@ from opcli.models.artifacts import (
     ArtifactsPlan,
     BuildTarget,
     CharmArtifact,
+    ProConfig,
     RockArtifact,
 )
 from opcli.models.artifacts_build import (
@@ -120,6 +121,27 @@ class TestArtifactsPlan:
         rock = RockArtifact(name="myrock", rockcraft_yaml="rock/rockcraft.yaml", pack_dir=".")
         assert rock.pack_dir == "."
 
+    def test_pro_optional(self) -> None:
+        rock = RockArtifact(name="myrock", rockcraft_yaml="rock/rockcraft.yaml")
+        assert rock.pro is None
+
+    def test_pro_services(self) -> None:
+        rock = RockArtifact(
+            name="myrock",
+            rockcraft_yaml="rock/rockcraft.yaml",
+            pro={"services": ["esm-apps", "esm-infra"]},
+        )
+        assert rock.pro is not None
+        assert rock.pro.services == ["esm-apps", "esm-infra"]
+
+    def test_pro_empty_services_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least one"):
+            ProConfig(services=[])
+
+    def test_pro_services_stripped(self) -> None:
+        pro = ProConfig(services=[" esm-apps ", ""])
+        assert pro.services == ["esm-apps"]
+
     def test_artifacts_yaml_serializes_with_hyphens(self) -> None:
         """dump_artifacts_plan must emit hyphenated keys, not underscored."""
         plan = ArtifactsPlan(
@@ -195,6 +217,11 @@ class TestArtifactsGenerated:
         with pytest.raises(ValidationError, match="must specify file or image"):
             RockOutput(arch="amd64")
 
+    def test_rock_output_encrypted_roundtrip(self) -> None:
+        out = RockOutput(arch="amd64", file="./pro.rock", encrypted=True)
+        dumped = out.model_dump(by_alias=True, exclude_none=True)
+        assert dumped["encrypted"] is True
+
     def test_run_id_alias_from_yaml(self) -> None:
         """YAML uses ``run-id`` (hyphen), Python uses ``run_id``."""
         data = {"arch": "amd64", "artifact": "charm-x", "run-id": "999"}
@@ -232,6 +259,16 @@ class TestArtifactsGenerated:
         )
         assert gen.rocks[0].builds[0].file == "./indico.rock"
         assert gen.charms[0].builds[0].path == "./indico.charm"
+
+    def test_generated_rock_pro_metadata(self) -> None:
+        rock = GeneratedRock(
+            name="pro-rock",
+            rockcraft_yaml="rock/rockcraft.yaml",
+            builds=[RockOutput(arch="amd64", file="./pro.rock")],
+            pro={"services": ["esm-apps"]},
+        )
+        dumped = rock.model_dump(by_alias=True, exclude_none=True)
+        assert dumped["pro"]["services"] == ["esm-apps"]
 
     def test_generated_extra_fields_rejected(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):

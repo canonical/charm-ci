@@ -142,7 +142,9 @@ def fetch(
     (needed for publish workflows that upload all arch variants).
 
     Use --wait (or --wait-timeout) when the build job may still be running —
-    the command will retry until the artifacts appear.
+    the command will retry until the artifacts appear. Ubuntu Pro rocks are
+    downloaded and decrypted when UBUNTU_PRO_ARTIFACT_PASSPHRASE is set;
+    otherwise they are skipped.
 
     Reads artifacts.yaml to discover which partial build manifests to download,
     merges them locally, downloads the artifact archives, then rewrites
@@ -150,7 +152,12 @@ def fetch(
     and ``opcli spread run`` work without a local build.
     """
     path = artifacts_fetch(
-        Path.cwd(), run_id=run_id, repo=repo, wait=wait, wait_timeout=wait_timeout, arch=arch
+        Path.cwd(),
+        run_id=run_id,
+        repo=repo,
+        wait=wait,
+        wait_timeout=wait_timeout,
+        arch=arch,
     )
     typer.echo(f"Fetched artifacts and updated {path}")
 

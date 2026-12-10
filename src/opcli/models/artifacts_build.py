@@ -24,6 +24,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from opcli.models.artifacts import ProConfig
+
 
 class RockOutput(BaseModel):
     """Rock build output entry.
@@ -40,6 +42,7 @@ class RockOutput(BaseModel):
     image: str | None = None
     artifact: str | None = None
     run_id: str | None = Field(default=None, alias="run-id")
+    encrypted: bool | None = None
 
     @model_validator(mode="after")
     def _at_least_one_output(self) -> "RockOutput":
@@ -127,6 +130,7 @@ class GeneratedRock(BaseModel):
     name: str
     rockcraft_yaml: str = Field(alias="rockcraft-yaml")
     builds: list[RockOutput]
+    pro: ProConfig | None = None
 
 
 class GeneratedCharm(BaseModel):

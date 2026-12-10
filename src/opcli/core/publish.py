@@ -146,6 +146,8 @@ def artifacts_publish(
                 res_name: res.rock for res_name, res in charm.resources.items()
             }
 
+    _reject_pro_resources(charms, plan_resources, rocks_by_name)
+
     # Resolve and validate channels before doing any work.
     charm_channels: dict[str, str] = {}
     for charm in charms:
@@ -443,6 +445,24 @@ def _upload_resources(
         results.append((resource_name, revision))
 
     return results
+
+
+def _reject_pro_resources(
+    charms: list[GeneratedCharm],
+    plan_resources: dict[str, dict[str, str | None]],
+    rocks_by_name: dict[str, GeneratedRock],
+) -> None:
+    """Refuse to publish charms whose resources use Ubuntu Pro rocks."""
+    for charm in charms:
+        for resource_name, rock_name in plan_resources.get(charm.name, {}).items():
+            rock = rocks_by_name.get(rock_name) if rock_name else None
+            if rock is not None and rock.pro is not None:
+                msg = (
+                    f"Charm '{charm.name}' resource '{resource_name}' uses Ubuntu Pro "
+                    f"rock '{rock.name}'. Ubuntu Pro images cannot be published to "
+                    "CharmHub; distribute them privately instead."
+                )
+                raise ConfigurationError(msg)
 
 
 def _resolve_image_ref(

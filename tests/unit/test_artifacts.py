@@ -12,6 +12,9 @@ import pytest
 
 import opcli.core.artifacts as _artifacts_mod
 from opcli.core.artifacts import (
+    _decrypt_encrypted_rocks,
+    _skip_pro_rocks,
+    _skip_pro_rocks_without_passphrase,
     artifacts_build,
     artifacts_collect,
     artifacts_fetch,
@@ -23,6 +26,7 @@ from opcli.core.constants import artifacts_build_path
 from opcli.core.exceptions import ConfigurationError, OpcliError, SubprocessError
 from opcli.core.subprocess import SubprocessResult
 from opcli.core.yaml_io import load_artifacts_build, load_artifacts_plan
+from opcli.models.artifacts_build import ArtifactsGenerated, GeneratedRock, RockOutput
 from tests.conftest import write_file
 
 
@@ -373,6 +377,31 @@ class TestArtifactsBuild:
         env_kwarg = mock_run.call_args.kwargs.get("env")
         assert env_kwarg is not None
         assert env_kwarg.get("ROCKCRAFT_ENABLE_EXPERIMENTAL_EXTENSIONS") == "1"
+
+    def test_build_pro_rock_passes_pro_services(self, tmp_path: Path) -> None:
+        """Pro rocks append --pro=<services> and record it in the build manifest."""
+        write_file(
+            tmp_path / "artifacts.yaml",
+            "version: 1\n"
+            "rocks:\n"
+            "- name: myrock\n"
+            "  rockcraft-yaml: rock_dir/rockcraft.yaml\n"
+            "  pro:\n"
+            "    services: [esm-apps, esm-infra]\n",
+        )
+        rock_dir = tmp_path / "rock_dir"
+        rock_dir.mkdir()
+        write_file(rock_dir / "rockcraft.yaml", "name: myrock\n")
+        write_file(rock_dir / "myrock_1.0_amd64.rock", "fake rock")
+
+        with patch("opcli.core.artifacts.run_command") as mock_run:
+            result = artifacts_build(tmp_path)
+
+        cmd = mock_run.call_args[0][0]
+        assert "--pro=esm-apps,esm-infra" in cmd
+        gen = load_artifacts_build(result)
+        assert gen.rocks[0].pro is not None
+        assert gen.rocks[0].pro.services == ["esm-apps", "esm-infra"]
 
     def test_build_single_snap(self, tmp_path: Path) -> None:
         write_file(
@@ -1083,6 +1112,7 @@ class TestArtifactsMatrix:
                     "runner": '["ubuntu-latest"]',
                     "rockcraft-yaml": "rockcraft.yaml",
                     "pack-dir": "",
+                    "pro-services": "",
                 },
                 {
                     "name": "my-charm",
@@ -1122,6 +1152,22 @@ class TestArtifactsMatrix:
 
         rock_entry = result["include"][0]
         assert rock_entry["pack-dir"] == ""
+
+    def test_rock_matrix_includes_pro_services(self, tmp_path: Path) -> None:
+        write_file(
+            tmp_path / "artifacts.yaml",
+            "version: 1\n"
+            "rocks:\n"
+            "- name: my-rock\n"
+            "  rockcraft-yaml: rockcraft.yaml\n"
+            "  pro:\n"
+            "    services: [esm-apps, esm-infra]\n",
+        )
+
+        result = artifacts_matrix(tmp_path)
+
+        rock_entry = result["include"][0]
+        assert rock_entry["pro-services"] == "esm-apps,esm-infra"
 
     def test_only_charms_no_rocks_no_snaps(self, tmp_path: Path) -> None:
         write_file(
@@ -1405,6 +1451,76 @@ class TestArtifactsBuildCIMode:
         "GITHUB_REPOSITORY": "MyOrg/my-repo",
         "GITHUB_SHA": "abc1234def5678",
     }
+
+    def test_pro_rock_encrypts_artifact_in_ci(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pro rocks are encrypted and never pushed to GHCR, even in registry mode."""
+        write_file(tmp_path / "rockcraft.yaml", "name: my-rock\n")
+        write_file(
+            tmp_path / "artifacts.yaml",
+            "version: 1\n"
+            "rocks:\n"
+            "- name: my-rock\n"
+            "  rockcraft-yaml: rockcraft.yaml\n"
+            "  pro:\n"
+            "    services: [esm-apps]\n",
+        )
+        rock_file = tmp_path / "my-rock_1.0_amd64.rock"
+
+        def fake_run(cmd: list[str], **kwargs: object) -> SubprocessResult:
+            if "rockcraft" in cmd:
+                rock_file.write_bytes(b"fake rock")
+            elif "gpg" in cmd:
+                encrypted_path = Path(cmd[cmd.index("-o") + 1])
+                encrypted_path.write_bytes(b"fake encrypted rock")
+            return SubprocessResult(stdout="", stderr="", returncode=0)
+
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
+        with (
+            patch("opcli.core.artifacts.run_command", side_effect=fake_run) as mock_run,
+            patch.dict(os.environ, self._CI_ENV, clear=False),
+        ):
+            result = artifacts_build(tmp_path, rock_names=["my-rock"])
+
+        gen = load_artifacts_build(result)
+        build = gen.rocks[0].builds[0]
+        assert build.encrypted is True
+        assert build.artifact == "built-rock-my-rock-amd64"
+        assert build.file == "./my-rock_1.0_amd64.rock"
+        assert build.image is None
+        assert gen.rocks[0].pro is not None
+        assert gen.rocks[0].pro.services == ["esm-apps"]
+
+        assert not any("skopeo" in str(call) for call in mock_run.call_args_list)
+        gpg_call = next(call for call in mock_run.call_args_list if "gpg" in call.args[0])
+        assert "--passphrase-fd" in gpg_call.args[0]
+        assert "secret-passphrase" not in gpg_call.args[0]
+        assert gpg_call.kwargs["stdin"] == "secret-passphrase"
+
+    def test_pro_rock_requires_passphrase_in_ci(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A missing passphrase fails before any build command runs."""
+        write_file(
+            tmp_path / "artifacts.yaml",
+            "version: 1\n"
+            "rocks:\n"
+            "- name: my-rock\n"
+            "  rockcraft-yaml: rockcraft.yaml\n"
+            "  pro:\n"
+            "    services: [esm-apps]\n",
+        )
+        monkeypatch.delenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", raising=False)
+
+        with (
+            patch("opcli.core.artifacts.run_command") as mock_run,
+            patch.dict(os.environ, self._CI_ENV, clear=False),
+            pytest.raises(ConfigurationError, match="UBUNTU_PRO_ARTIFACT_PASSPHRASE"),
+        ):
+            artifacts_build(tmp_path, rock_names=["my-rock"])
+
+        mock_run.assert_not_called()
 
     def test_rock_build_pushes_to_ghcr_and_writes_image_ref(self, tmp_path: Path) -> None:
         """In CI, rock output should be a GHCR image ref, not a local file."""
@@ -1787,6 +1903,124 @@ class TestArtifactsLocalize:
         charm = gen.charms[0]
         assert len(charm.builds) == 1
         assert charm.builds[0].base is None
+
+
+class TestDecryptEncryptedRocks:
+    """Tests for decrypting downloaded Ubuntu Pro rock artifacts."""
+
+    def _generated(self) -> ArtifactsGenerated:
+        return ArtifactsGenerated(
+            rocks=[
+                GeneratedRock(
+                    name="pro-test",
+                    rockcraft_yaml="rockcraft.yaml",
+                    builds=[
+                        RockOutput(
+                            arch="amd64",
+                            file="./pro-test_0.1_amd64.rock",
+                            artifact="built-rock-pro-test-amd64",
+                            run_id="1234",
+                            encrypted=True,
+                        )
+                    ],
+                    pro={"services": ["esm-apps"]},
+                )
+            ]
+        )
+
+    def test_decrypts_and_removes_ciphertext(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        artifact_dir = tmp_path / "built-rock-pro-test-amd64"
+        artifact_dir.mkdir()
+        encrypted = artifact_dir / "pro-test_0.1_amd64.rock.gpg"
+        encrypted.write_bytes(b"ciphertext")
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
+
+        def fake_run(cmd: list[str], **kwargs: object) -> SubprocessResult:
+            output = Path(cmd[cmd.index("-o") + 1])
+            output.write_bytes(b"plaintext")
+            return SubprocessResult(stdout="", stderr="", returncode=0)
+
+        with patch("opcli.core.artifacts.run_command", side_effect=fake_run) as mock_run:
+            _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
+
+        assert (artifact_dir / "pro-test_0.1_amd64.rock").read_bytes() == b"plaintext"
+        assert not encrypted.exists()
+        assert mock_run.call_args.kwargs["stdin"] == "secret-passphrase"
+
+    def test_missing_passphrase_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        artifact_dir = tmp_path / "built-rock-pro-test-amd64"
+        artifact_dir.mkdir()
+        (artifact_dir / "pro-test_0.1_amd64.rock.gpg").write_bytes(b"ciphertext")
+        monkeypatch.delenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", raising=False)
+
+        with pytest.raises(ConfigurationError, match="UBUNTU_PRO_ARTIFACT_PASSPHRASE"):
+            _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
+
+
+class TestSkipProRocks:
+    """Tests for omitting Pro rocks from fetches without a passphrase."""
+
+    def _generated(self) -> ArtifactsGenerated:
+        return ArtifactsGenerated(
+            rocks=[
+                GeneratedRock(
+                    name="pro-test",
+                    rockcraft_yaml="pro/rockcraft.yaml",
+                    builds=[
+                        RockOutput(
+                            arch="amd64",
+                            file="./pro.rock",
+                            artifact="built-rock-pro-test-amd64",
+                            run_id="1234",
+                            encrypted=True,
+                        )
+                    ],
+                    pro={"services": ["esm-apps"]},
+                ),
+                GeneratedRock(
+                    name="plain-test",
+                    rockcraft_yaml="plain/rockcraft.yaml",
+                    builds=[RockOutput(arch="amd64", file="./plain.rock")],
+                ),
+            ]
+        )
+
+    def test_drops_pro_builds_only(self) -> None:
+        generated = self._generated()
+
+        _skip_pro_rocks(generated)
+
+        assert generated.rocks[0].builds == []
+        assert generated.rocks[0].pro is not None
+        assert generated.rocks[1].builds[0].file == "./plain.rock"
+
+    def test_skips_pro_when_passphrase_missing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        generated = self._generated()
+        gen_path = tmp_path / "build" / "artifacts.build.yaml"
+        gen_path.parent.mkdir()
+        monkeypatch.delenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", raising=False)
+
+        _skip_pro_rocks_without_passphrase(generated, gen_path)
+
+        assert generated.rocks[0].builds == []
+        assert generated.rocks[1].builds[0].file == "./plain.rock"
+
+    def test_keeps_pro_when_passphrase_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        generated = self._generated()
+        gen_path = tmp_path / "build" / "artifacts.build.yaml"
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret")
+
+        _skip_pro_rocks_without_passphrase(generated, gen_path)
+
+        assert len(generated.rocks[0].builds) == 1
 
 
 class TestArtifactsFetch:

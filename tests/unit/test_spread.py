@@ -237,6 +237,7 @@ suites:
         assert "GITHUB_REPOSITORY" in ci_env
         assert "GITHUB_WORKSPACE" in ci_env
         assert "DOCKERHUB_MIRROR" in ci_env
+        assert "UBUNTU_PRO_ARTIFACT_PASSPHRASE" in ci_env
         # CI backend does NOT override SUDO_USER; ubuntu is created in allocate
         assert "SUDO_USER" in ci_env
         assert ci_env["SUDO_USER"] == "ubuntu"

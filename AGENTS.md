@@ -110,6 +110,7 @@ Concierge respects `SUDO_USER` (via its `realUser()` function) to write configs 
 | `CI` | Spread backend expansion (`-local` vs `-ci`) | `core/spread.py` |
 | `GITHUB_ACTIONS=true` | CI-format artifact output (GHCR + artifact refs) | `core/artifacts.py` |
 | `OPCLI_ROCK_UPLOAD` | Rock upload mode: `registry` (default, push to GHCR) or `artifact` (keep local `.rock`, upload as GH artifact — used for fork PRs) | `core/artifacts.py` |
+| `UBUNTU_PRO_ARTIFACT_PASSPHRASE` | Encrypts/decrypts Ubuntu Pro rock artifacts in CI; Pro rocks always use artifact mode regardless of `OPCLI_ROCK_UPLOAD` | `core/artifacts.py` |
 
 ---
 
@@ -269,6 +270,8 @@ These encode hard-won correctness lessons — do not violate.
 9. **OCI resources don't require a declared rock.** `ArtifactResource.rock` (in `models/artifacts.py`) is optional. When absent, `artifacts_publish` resolves the image reference from the charm's own `upstream-source` field in `charmcraft.yaml`/`metadata.yaml` (`_resolve_upstream_source` in `core/publish.py`) instead of a locally built rock — this supports resources backed by externally hosted images.
 
 10. **Publish run resolution.** `.github/scripts/resolve-run.sh` lists integration runs without a server-side status filter and selects successful conclusions with matching `head_commit.tree_id` locally. It searches at most 10 pages of 100 runs per attempt, with five attempts and 15s/30s/60s/120s backoff for missing matches. Short or empty pages must not stop pagination when `total_count` indicates more pages. API failures must remain explicit, not become "no matching run" errors. Preserve tree matching across different commit SHAs; the run's head-commit tree is not necessarily the synthetic merge tree checked out by PR jobs. Regression tests mock `gh` and `sleep` executables, following the existing workflow-script tests.
+
+11. **Ubuntu Pro rocks.** Rocks declaring `pro.services` always use artifact mode and are GPG-encrypted with `UBUNTU_PRO_ARTIFACT_PASSPHRASE`; they are never pushed to GHCR and never cached. `artifacts_fetch` downloads and decrypts them only when `UBUNTU_PRO_ARTIFACT_PASSPHRASE` is set, and skips them otherwise. `artifacts_publish` refuses any charm resource backed by a Pro rock.
 
 ---
 
