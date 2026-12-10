@@ -357,7 +357,7 @@ sudo pro config set lxd_guest_attach=available
 sudo snap restart lxd
 ```
 
-In CI, `build-artifacts.yml` and `integration-test.yml` handle the runner setup automatically when a rock declares `pro.services`: they attach the runner to Ubuntu Pro, enable LXD guest attachment, build with `--pro`, encrypt the `.rock`, upload it as a build artifact, and detach the token when the job finishes. Integration tests decrypt the artifact with the same passphrase. GitHub-hosted runners include the `pro` client, `jq`, and `gpg`; self-hosted runners must provide them, and the workflow fails with a clear error if any are missing.
+In CI, `build-artifacts.yml` and `integration-test.yml` handle the runner setup automatically when a rock declares `pro.services`: they attach the runner to Ubuntu Pro, enable LXD guest attachment, build with `--pro`, encrypt the `.rock`, upload it as a build artifact, and detach the token when the job finishes. The workflow also restores the runner's previous `lxd_guest_attach` setting, so persistent self-hosted runners are left as they were found. Integration tests decrypt the artifact with the same passphrase. GitHub-hosted runners include the `pro` client, `jq`, and `gpg`; self-hosted runners must provide them, and the workflow fails with a clear error if any are missing.
 
 Set both as repository or organization secrets and pass them to the workflow:
 

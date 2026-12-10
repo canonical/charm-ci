@@ -739,7 +739,7 @@ def _artifacts_fetch_all_arches(
     _skip_pro_rocks_without_passphrase(generated, gen_path)
     seen_artifacts = _all_artifact_archives(generated)
     _download_artifact_archives(root, run_id, repo, seen_artifacts)
-    _decrypt_encrypted_rocks(root, generated, seen_artifacts)
+    _decrypt_encrypted_rocks(root, generated, seen_artifacts, gen_path)
 
     artifacts_localize(root)
     return gen_path
@@ -788,7 +788,7 @@ def _artifacts_fetch_by_arch(  # noqa: PLR0913
     _skip_pro_rocks_without_passphrase(generated, gen_path)
     seen_artifacts = _arch_artifact_archives(generated, arch)
     _download_artifact_archives(root, run_id, repo, seen_artifacts)
-    _decrypt_encrypted_rocks(root, generated, seen_artifacts)
+    _decrypt_encrypted_rocks(root, generated, seen_artifacts, gen_path)
 
     artifacts_localize(root)
     return gen_path
@@ -985,9 +985,9 @@ def _skip_pro_rocks_without_passphrase(generated: ArtifactsGenerated, gen_path: 
 
 
 def _decrypt_encrypted_rocks(
-    root: Path, generated: ArtifactsGenerated, artifact_names: set[str]
+    root: Path, generated: ArtifactsGenerated, artifact_names: set[str], gen_path: Path
 ) -> None:
-    """Decrypt downloaded Ubuntu Pro rock artifacts."""
+    """Decrypt downloaded Ubuntu Pro rock artifacts and record their exact paths."""
     encrypted = [
         (rock, build)
         for rock in generated.rocks
@@ -998,6 +998,7 @@ def _decrypt_encrypted_rocks(
         return
 
     passphrase = _get_pro_passphrase()
+    updated = False
     for rock, build in encrypted:
         if not build.artifact:
             msg = f"Encrypted rock '{rock.name}' has no artifact name to download."
@@ -1018,31 +1019,50 @@ def _decrypt_encrypted_rocks(
                 f"{artifact_dir}; expected exactly one."
             )
             raise ConfigurationError(msg)
-        _decrypt_file(encrypted_files[0], passphrase)
+        decrypted = _decrypt_file(encrypted_files[0], passphrase)
+        relative = decrypted.resolve().relative_to(root.resolve())
+        build.file = f"./{relative}"
+        updated = True
         logger.info("Decrypted Ubuntu Pro rock '%s' (%s)", rock.name, build.arch)
+
+    if updated:
+        dump_artifacts_build(generated, gen_path)
 
 
 def _decrypt_file(path: Path, passphrase: str) -> Path:
-    """Decrypt a GPG symmetric-encrypted file and remove the ciphertext."""
+    """Decrypt a GPG symmetric-encrypted file and remove the ciphertext.
+
+    Output is written to a temporary file and only moved into place after GPG
+    reports success, so a failed integrity check cannot leave a ``.rock`` file
+    that later commands would treat as usable.
+    """
     decrypted = path.with_name(path.name.removesuffix(".gpg"))
-    run_command(
-        [
-            "gpg",
-            "--batch",
-            "--yes",
-            "--pinentry-mode",
-            "loopback",
-            "--passphrase-fd",
-            "0",
-            "-o",
-            str(decrypted),
-            "-d",
-            str(path),
-        ],
-        stdin=passphrase,
-        stream=False,
-        quiet=True,
-    )
+    temporary = decrypted.with_name(f".{decrypted.name}.tmp")
+    succeeded = False
+    try:
+        run_command(
+            [
+                "gpg",
+                "--batch",
+                "--yes",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase-fd",
+                "0",
+                "-o",
+                str(temporary),
+                "-d",
+                str(path),
+            ],
+            stdin=passphrase,
+            stream=False,
+            quiet=True,
+        )
+        temporary.replace(decrypted)
+        succeeded = True
+    finally:
+        if not succeeded:
+            temporary.unlink(missing_ok=True)
     path.unlink()
     return decrypted
 
@@ -1814,6 +1834,13 @@ def _localize_rock(
     for rock_build in rock.builds:
         if not rock_build.artifact:
             continue
+        if rock_build.encrypted and rock_build.file:
+            recorded = Path(rock_build.file)
+            recorded_path = recorded if recorded.is_absolute() else root / recorded
+            if recorded_path.is_file():
+                # Decryption recorded this build's exact output; keep it rather
+                # than picking a stale .rock left by an earlier fetch.
+                continue
         # Unlike snaps, we do NOT skip when file is set — artifact-mode rocks
         # retain the build-runner file path which won't exist on the test runner.
         # Localization rewrites it to the actual download location.

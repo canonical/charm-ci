@@ -13,6 +13,7 @@ import pytest
 import opcli.core.artifacts as _artifacts_mod
 from opcli.core.artifacts import (
     _decrypt_encrypted_rocks,
+    _decrypt_file,
     _skip_pro_rocks_without_passphrase,
     artifacts_build,
     artifacts_collect,
@@ -1977,12 +1978,65 @@ class TestDecryptEncryptedRocks:
             output.write_bytes(b"plaintext")
             return SubprocessResult(stdout="", stderr="", returncode=0)
 
+        gen_path = tmp_path / "build" / "artifacts.build.yaml"
         with patch("opcli.core.artifacts.run_command", side_effect=fake_run) as mock_run:
-            _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
+            _decrypt_encrypted_rocks(
+                tmp_path, self._generated(), {"built-rock-pro-test-amd64"}, gen_path
+            )
 
         assert (nested_dir / "pro-test_0.1_amd64.rock").read_bytes() == b"plaintext"
         assert not encrypted.exists()
         assert mock_run.call_args.kwargs["stdin"] == "secret-passphrase"
+
+    def test_records_exact_path_and_localization_keeps_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A newer fetch must not localize a stale plaintext from an older run."""
+        artifact_dir = tmp_path / "built-rock-pro-test-amd64"
+        artifact_dir.mkdir()
+        (artifact_dir / "pro-test_0.0_amd64.rock").write_bytes(b"stale")
+        encrypted = artifact_dir / "pro-test_0.2_amd64.rock.gpg"
+        encrypted.write_bytes(b"ciphertext")
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
+
+        def fake_run(cmd: list[str], **kwargs: object) -> SubprocessResult:
+            output = Path(cmd[cmd.index("-o") + 1])
+            output.write_bytes(b"fresh")
+            return SubprocessResult(stdout="", stderr="", returncode=0)
+
+        gen_path = tmp_path / "build" / "artifacts.build.yaml"
+        with patch("opcli.core.artifacts.run_command", side_effect=fake_run):
+            _decrypt_encrypted_rocks(
+                tmp_path, self._generated(), {"built-rock-pro-test-amd64"}, gen_path
+            )
+
+        expected = "./built-rock-pro-test-amd64/pro-test_0.2_amd64.rock"
+        fresh = tmp_path / "built-rock-pro-test-amd64" / "pro-test_0.2_amd64.rock"
+        assert load_artifacts_build(gen_path).rocks[0].builds[0].file == expected
+        assert fresh.read_bytes() == b"fresh"
+
+        artifacts_localize(tmp_path)
+
+        assert load_artifacts_build(gen_path).rocks[0].builds[0].file == expected
+
+    def test_failed_decryption_leaves_no_plaintext(self, tmp_path: Path) -> None:
+        """GPG integrity failures must not leave an apparently usable rock."""
+        encrypted = tmp_path / "pro-test_0.1_amd64.rock.gpg"
+        encrypted.write_bytes(b"ciphertext")
+
+        def fake_run(cmd: list[str], **kwargs: object) -> SubprocessResult:
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"partial")
+            raise SubprocessError(["gpg"], 2, "bad integrity")
+
+        with (
+            patch("opcli.core.artifacts.run_command", side_effect=fake_run),
+            pytest.raises(SubprocessError, match="bad integrity"),
+        ):
+            _decrypt_file(encrypted, "secret-passphrase")
+
+        assert not (tmp_path / "pro-test_0.1_amd64.rock").exists()
+        assert not (tmp_path / ".pro-test_0.1_amd64.rock.tmp").exists()
+        assert encrypted.exists()
 
 
 class TestSkipProRocks:

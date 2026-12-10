@@ -257,8 +257,12 @@ jobs:
           fi
 
       - name: Configure Pro LXD guest attachment
+        id: configure-pro-lxd
         if: matrix.type == 'rock' && matrix.pro-services != ''
         run: |
+          set -euo pipefail
+          previous=$(sudo pro config show lxd_guest_attach | awk '{print $2}')
+          echo "previous=${previous}" >> "$GITHUB_OUTPUT"
           sudo pro config set lxd_guest_attach=available
           sudo snap restart lxd
           sudo lxd waitready
@@ -343,3 +347,11 @@ jobs:
       - name: Detach Ubuntu Pro
         if: always() && steps.attach-pro.outputs.attached_by_us == 'true'
         run: sudo pro detach --assume-yes
+
+      - name: Restore Pro LXD guest attachment
+        if: always() && steps.configure-pro-lxd.outputs.previous != ''
+        env:
+          PREVIOUS_LXD_GUEST_ATTACH: ${{ steps.configure-pro-lxd.outputs.previous }}
+        run: |
+          set -euo pipefail
+          sudo pro config set "lxd_guest_attach=${PREVIOUS_LXD_GUEST_ATTACH}"

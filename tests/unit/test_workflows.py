@@ -80,6 +80,17 @@ def test_pro_rock_build_workflow_invariants() -> None:
     )
     assert 'command -v "$tool"' in steps["Attach Ubuntu Pro"]["run"]
 
+    configure_lxd = steps["Configure Pro LXD guest attachment"]
+    assert configure_lxd["id"] == "configure-pro-lxd"
+    assert "pro config show lxd_guest_attach" in configure_lxd["run"]
+
+    restore_lxd = steps["Restore Pro LXD guest attachment"]
+    assert "always()" in restore_lxd["if"]
+    assert restore_lxd["env"]["PREVIOUS_LXD_GUEST_ATTACH"] == (
+        "${{ steps.configure-pro-lxd.outputs.previous }}"
+    )
+    assert "lxd_guest_attach=${PREVIOUS_LXD_GUEST_ATTACH}" in restore_lxd["run"]
+
 
 def test_integration_test_forwards_ubuntu_pro_secrets() -> None:
     """Integration tests forward Pro credentials to build and decrypt in tests."""
