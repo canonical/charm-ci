@@ -11,6 +11,7 @@ from opcli.models.artifacts import (
     ArtifactsPlan,
     BuildTarget,
     CharmArtifact,
+    ProConfig,
     RockArtifact,
 )
 from opcli.models.artifacts_build import (
@@ -119,6 +120,14 @@ class TestArtifactsPlan:
     def test_pack_dir_set(self) -> None:
         rock = RockArtifact(name="myrock", rockcraft_yaml="rock/rockcraft.yaml", pack_dir=".")
         assert rock.pack_dir == "."
+
+    def test_pro_empty_services_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least one"):
+            ProConfig(services=[])
+
+    def test_pro_services_stripped(self) -> None:
+        pro = ProConfig(services=[" esm-apps ", ""])
+        assert pro.services == ["esm-apps"]
 
     def test_artifacts_yaml_serializes_with_hyphens(self) -> None:
         """dump_artifacts_plan must emit hyphenated keys, not underscored."""

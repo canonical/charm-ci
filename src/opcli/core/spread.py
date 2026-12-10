@@ -827,6 +827,9 @@ def _build_concrete_backend(
             "GITHUB_REPOSITORY": '$(HOST: echo "${GITHUB_REPOSITORY:-}")',
             "GITHUB_WORKSPACE": '$(HOST: echo "${GITHUB_WORKSPACE:-}")',
             "DOCKERHUB_MIRROR": '$(HOST: echo "${DOCKERHUB_MIRROR:-}")',
+            "UBUNTU_PRO_ARTIFACT_PASSPHRASE": (
+                '$(HOST: echo "${UBUNTU_PRO_ARTIFACT_PASSPHRASE:-}")'
+            ),
             # Configures the fetch wait timeout inside the spread task.
             # Defaults to _DEFAULT_WAIT_TIMEOUT_SECONDS if not set.
             # integration-test.yml sets this to build-timeout-minutes * 60 + 600.

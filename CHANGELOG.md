@@ -13,6 +13,17 @@ Entries for releases prior to `v0.0.1-alpha.9` are not backfilled here; see the
 
 ## [Unreleased]
 
+### Added
+
+- Rocks can declare `pro.services` in `artifacts.yaml`. Local builds pass
+  `--pro=<services>` to `rockcraft pack`; CI builds attach Ubuntu Pro,
+  encrypt the rock as a build artifact, and decrypt it for tests when the
+  passphrase is available. `opcli artifacts fetch` skips Pro rocks when the
+  passphrase is absent. Pro rocks are never pushed to GHCR or published to
+  CharmHub. (#165)
+- `integration-test.yml`'s optional `environment` input scopes both the
+  build and test jobs, so Pro credentials resolve to the same values in both.
+
 ### Changed
 
 - Reusable workflows now use `${{ job.workflow_sha }}` instead of the deprecated `canonical/get-workflow-version-action`; the matrix jobs no longer need `actions: read` for this.

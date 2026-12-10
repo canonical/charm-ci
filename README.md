@@ -178,7 +178,7 @@ Run `opcli --version` to print the installed opcli version and exit.
 | `build` | Build artifacts → `build/artifacts.build.yaml`. Filter: `--charm`, `--rock`, `--snap`. `--build-timeout <seconds>` (default: 3600). |
 | `matrix` | Print JSON build matrix for GitHub Actions. |
 | `collect <partial>...` | Merge partial `artifacts.build.yaml` from parallel jobs. |
-| `fetch` | Download CI artifacts and rewrite to local paths. `--run-id` (required), `--repo`, `--wait`, `--wait-timeout <seconds>` (default: 1800; implies `--wait`). |
+| `fetch` | Download CI artifacts and rewrite to local paths. `--run-id` (required), `--repo`, `--wait`, `--wait-timeout <seconds>` (default: 1800; implies `--wait`). Pro rocks are skipped unless `UBUNTU_PRO_ARTIFACT_PASSPHRASE` is set. |
 | `localize` | Rewrite CI artifact refs to local paths (after manual download). |
 | `push-images` | Load rock OCI images into a local registry. `-r` for registry (default: `localhost:32000`). `--missing-registry`: `skip` (default), `deploy` (auto-provision), or `fail`. |
 | `publish` | Upload charms and OCI resources to CharmHub. `--channel` (optional; per-charm channels supported), `--charm` (filter), `--dry-run`. |
@@ -333,8 +333,56 @@ Key fields:
 - **`pack-dir`**: working directory for the build tool (defaults to the YAML's parent dir).
 - **`platforms[].runner`**: GitHub Actions runner labels (used by `opcli artifacts matrix`; defaults to `["ubuntu-latest"]` at matrix generation time when omitted).
 - **`channel`**: optional CharmHub channel for `opcli artifacts publish`; used when `--channel` is not passed.
+- **`pro.services`**: optional Ubuntu Pro services for a rock (see [Ubuntu Pro rocks](#ubuntu-pro-rocks)).
 
 Validation notes: `name` must be unique within each of `rocks`/`charms`/`snaps` (duplicates fail validation); `platforms[].arch` must be a hyphen-free lowercase-alphanumeric token (e.g. `amd64`, `arm64`, `s390x` — no `ubuntu-24.04`-style values); `platforms` defaults to a single `amd64` entry when omitted entirely.
+
+### Ubuntu Pro rocks
+
+A rock can request Ubuntu Pro services, for example `esm-apps` or `esm-infra`:
+
+```yaml
+rocks:
+  - name: mediawiki
+    rockcraft-yaml: mediawiki_rock/rockcraft.yaml
+    pro:
+      services: [esm-apps]
+```
+
+`opcli artifacts build` passes `--pro=<services>` to `rockcraft pack`. For local builds the host must be attached to Ubuntu Pro, with Rockcraft 1.18+ and LXD 5.21+, and LXD guest attachment enabled:
+
+```bash
+sudo pro attach <token>
+sudo pro config set lxd_guest_attach=available
+sudo snap restart lxd
+```
+
+In CI, `build-artifacts.yml` and `integration-test.yml` handle the runner setup automatically when a rock declares `pro.services`: they attach the runner to Ubuntu Pro, enable LXD guest attachment, build with `--pro`, encrypt the `.rock`, upload it as a build artifact, and detach the token when the job finishes. The workflow also restores the runner's previous `lxd_guest_attach` setting and restarts LXD so the restored value takes effect, so persistent self-hosted runners are left as they were found. Integration tests decrypt the artifact with the same passphrase. GitHub-hosted runners include the `pro` client, `jq`, and `gpg`; self-hosted runners must provide them, and the workflow fails with a clear error if any are missing.
+
+Set both as repository or organization secrets and pass them to the workflow:
+
+```yaml
+jobs:
+  test:
+    uses: canonical/charm-ci/.github/workflows/integration-test.yml@main
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    with:
+      environment: ubuntu-pro   # optional; scopes both build and test
+    secrets:
+      UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
+      UBUNTU_PRO_ARTIFACT_PASSPHRASE: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
+```
+
+`environment` is optional and scopes both the build and test jobs, so the same passphrase environment/value is used for encryption and decryption. Omit it to use repository/organization secrets.
+
+Same-organization callers may use `secrets: inherit` instead of passing them explicitly.
+
+`UBUNTU_PRO_TOKEN` is the contract token from <https://ubuntu.com/pro/dashboard>. `UBUNTU_PRO_ARTIFACT_PASSPHRASE` is any strong random string you choose — generate one with `openssl rand -base64 48`. It protects the rock while it is stored as a GitHub artifact and must be identical in the build and test jobs.
+
+Pro rocks are never pushed to GHCR, never cached, and are recorded in `artifacts.build.yaml` with `encrypted: true` even when other rocks use `image:` references. `opcli artifacts publish` refuses to upload a charm whose resource uses a Pro rock. Ubuntu Pro images may only be deployed to Ubuntu Pro-covered machines ([Ubuntu Pro Description §10](https://canonical.com/legal/ubuntu-pro-description)); distribute them through a private registry or private deployment pipeline. To fetch a Pro build locally, export `UBUNTU_PRO_ARTIFACT_PASSPHRASE` before running `opcli artifacts fetch`; without it, Pro artifacts are skipped. Publish workflows intentionally do not set the passphrase, so they fetch only non-Pro artifacts.
 
 ## `artifacts.build.yaml` schema
 

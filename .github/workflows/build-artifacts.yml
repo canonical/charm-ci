@@ -23,6 +23,10 @@ on:
         description: "Directory containing artifacts.yaml (relative to workspace root)"
         type: string
         default: "."
+      environment:
+        description: "Optional GitHub Environment name to scope the build job (and its secrets) to."
+        type: string
+        default: ""
       upload-image:
         description: >-
           How rock images are published. "registry" pushes to GHCR (default for
@@ -55,6 +59,13 @@ on:
         description: "Environment variables in environment file format used during `rockcraft pack`."
         type: string
         default: ""
+    secrets:
+      UBUNTU_PRO_TOKEN:
+        description: "Ubuntu Pro contract token, required only for rocks declaring pro.services."
+        required: false
+      UBUNTU_PRO_ARTIFACT_PASSPHRASE:
+        description: "Passphrase used to encrypt and decrypt Ubuntu Pro rock artifacts."
+        required: false
 
 jobs:
   # ── Job 1: produce the build matrix ────────────────────────────────────────
@@ -113,6 +124,7 @@ jobs:
     needs: build-matrix
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: ${{ inputs.build-timeout-minutes }}
+    environment: ${{ inputs.environment || null }}
     permissions:
       contents: read
       packages: write
@@ -154,7 +166,7 @@ jobs:
 
       - name: Compute rock cache metadata
         id: rock-cache-meta
-        if: matrix.type == 'rock' && needs.build-matrix.outputs.rock-upload-mode == 'registry'
+        if: matrix.type == 'rock' && matrix.pro-services == '' && needs.build-matrix.outputs.rock-upload-mode == 'registry'
         env:
           ROCKCRAFT_ENVIRONMENTS: ${{ inputs.rockcraft-environments }}
         run: |
@@ -176,7 +188,7 @@ jobs:
 
       - name: Restore rock cache
         id: restore-rock-cache
-        if: matrix.type == 'rock' && needs.build-matrix.outputs.rock-upload-mode == 'registry'
+        if: matrix.type == 'rock' && matrix.pro-services == '' && needs.build-matrix.outputs.rock-upload-mode == 'registry'
         uses: actions/cache/restore@v4
         with:
           path: ${{ inputs.working-directory }}/build/artifacts.build.yaml
@@ -215,9 +227,52 @@ jobs:
         if: matrix.type == 'snap'
         run: sudo snap install snapcraft --classic
 
+      - name: Attach Ubuntu Pro
+        id: attach-pro
+        if: matrix.type == 'rock' && matrix.pro-services != ''
+        env:
+          UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
+          UBUNTU_PRO_ARTIFACT_PASSPHRASE: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          for tool in pro jq gpg; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::$tool is required for Ubuntu Pro rock builds but was not found on this runner."
+              exit 1
+            fi
+          done
+          if [ -z "${UBUNTU_PRO_ARTIFACT_PASSPHRASE}" ]; then
+            echo "::error::UBUNTU_PRO_ARTIFACT_PASSPHRASE is required for Pro rock '${{ matrix.name }}'."
+            exit 1
+          fi
+          if sudo pro status --format json | jq -e '.attached == true' >/dev/null; then
+            echo "attached_by_us=false" >> "$GITHUB_OUTPUT"
+          else
+            if [ -z "${UBUNTU_PRO_TOKEN}" ]; then
+              echo "::error::UBUNTU_PRO_TOKEN is required for Pro rock '${{ matrix.name }}'."
+              exit 1
+            fi
+            sudo pro attach --no-auto-enable "$UBUNTU_PRO_TOKEN"
+            echo "attached_by_us=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure Pro LXD guest attachment
+        id: configure-pro-lxd
+        if: matrix.type == 'rock' && matrix.pro-services != ''
+        run: |
+          set -euo pipefail
+          previous=$(sudo pro config show lxd_guest_attach | awk '{print $2}')
+          echo "previous=${previous}" >> "$GITHUB_OUTPUT"
+          sudo pro config set lxd_guest_attach=available
+          sudo snap restart lxd
+          sudo lxd waitready
+          # Restarting LXD recreates the socket with its default permissions.
+          sudo chmod 0666 /var/snap/lxd/common/lxd/unix.socket
+
       - name: Login to GHCR
         if: >-
           matrix.type == 'rock' &&
+          matrix.pro-services == '' &&
           needs.build-matrix.outputs.rock-upload-mode == 'registry' &&
           steps.restore-rock-cache.outputs.cache-hit != 'true'
         run: |
@@ -248,10 +303,12 @@ jobs:
           OPCLI_ROCK_UPLOAD: ${{ needs.build-matrix.outputs.rock-upload-mode }}
           CHARMCRAFT_ENVIRONMENTS: ${{ inputs.charmcraft-environments }}
           ROCKCRAFT_ENVIRONMENTS: ${{ inputs.rockcraft-environments }}
+          UBUNTU_PRO_ARTIFACT_PASSPHRASE: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
 
       - name: Save rock cache
         if: >-
           matrix.type == 'rock' &&
+          matrix.pro-services == '' &&
           needs.build-matrix.outputs.rock-upload-mode == 'registry' &&
           steps.restore-rock-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -259,8 +316,18 @@ jobs:
           path: ${{ inputs.working-directory }}/build/artifacts.build.yaml
           key: ${{ steps.rock-cache-meta.outputs.key }}
 
+      - name: Upload encrypted Pro rock
+        if: matrix.type == 'rock' && matrix.pro-services != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-${{ matrix.type }}-${{ matrix.name }}-${{ matrix.arch }}
+          path: ${{ inputs.working-directory }}/**/*.rock.gpg
+          if-no-files-found: error
+
       - name: Upload ${{ matrix.type }} ${{ matrix.name }}
-        if: matrix.type != 'rock' || needs.build-matrix.outputs.rock-upload-mode == 'artifact'
+        if: >-
+          matrix.type != 'rock' ||
+          (matrix.pro-services == '' && needs.build-matrix.outputs.rock-upload-mode == 'artifact')
         uses: actions/upload-artifact@v4
         with:
           name: built-${{ matrix.type }}-${{ matrix.name }}-${{ matrix.arch }}
@@ -276,3 +343,22 @@ jobs:
           name: artifacts-build-${{ matrix.type }}-${{ matrix.name }}-${{ matrix.arch }}
           path: ${{ inputs.working-directory }}/build/artifacts.build.yaml
           if-no-files-found: error
+
+      - name: Detach Ubuntu Pro
+        if: always() && steps.attach-pro.outputs.attached_by_us == 'true'
+        run: sudo pro detach --assume-yes
+
+      - name: Restore Pro LXD guest attachment
+        if: always() && steps.configure-pro-lxd.outputs.previous != ''
+        env:
+          PREVIOUS_LXD_GUEST_ATTACH: ${{ steps.configure-pro-lxd.outputs.previous }}
+        run: |
+          set -euo pipefail
+          sudo pro config set "lxd_guest_attach=${PREVIOUS_LXD_GUEST_ATTACH}"
+          # Restoring lxd_guest_attach only takes effect after LXD restarts, as
+          # the Rockcraft Pro-rock guide requires when changing this setting.
+          # waitready guarantees the socket exists again before chmod below.
+          sudo snap restart lxd
+          sudo lxd waitready
+          # Restarting LXD recreates the socket with its default permissions.
+          sudo chmod 0666 /var/snap/lxd/common/lxd/unix.socket
