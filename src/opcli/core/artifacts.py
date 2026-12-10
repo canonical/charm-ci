@@ -631,11 +631,7 @@ def artifacts_fetch(  # noqa: PLR0913
 
     if arch == _ARCH_ALL:
         return _artifacts_fetch_all_arches(
-            root,
-            run_id,
-            repo,
-            wait=enable_wait,
-            wait_timeout=effective_timeout,
+            root, run_id, repo, wait=enable_wait, wait_timeout=effective_timeout
         )
 
     effective_arch = arch if arch is not None else current_arch()
@@ -645,12 +641,7 @@ def artifacts_fetch(  # noqa: PLR0913
     else:
         status(f"Fetching artifacts for arch: {effective_arch}")
     return _artifacts_fetch_by_arch(
-        root,
-        run_id,
-        repo,
-        arch=effective_arch,
-        wait=enable_wait,
-        wait_timeout=effective_timeout,
+        root, run_id, repo, arch=effective_arch, wait=enable_wait, wait_timeout=effective_timeout
     )
 
 
