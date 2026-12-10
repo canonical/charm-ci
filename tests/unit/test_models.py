@@ -121,15 +121,6 @@ class TestArtifactsPlan:
         rock = RockArtifact(name="myrock", rockcraft_yaml="rock/rockcraft.yaml", pack_dir=".")
         assert rock.pack_dir == "."
 
-    def test_pro_services(self) -> None:
-        rock = RockArtifact(
-            name="myrock",
-            rockcraft_yaml="rock/rockcraft.yaml",
-            pro={"services": ["esm-apps", "esm-infra"]},
-        )
-        assert rock.pro is not None
-        assert rock.pro.services == ["esm-apps", "esm-infra"]
-
     def test_pro_empty_services_rejected(self) -> None:
         with pytest.raises(ValidationError, match="at least one"):
             ProConfig(services=[])

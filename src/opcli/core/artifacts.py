@@ -1047,7 +1047,6 @@ def _decrypt_file(path: Path, passphrase: str) -> Path:
     """
     decrypted = path.with_name(path.name.removesuffix(".gpg"))
     temporary = decrypted.with_name(f".{decrypted.name}.tmp")
-    succeeded = False
     try:
         run_command(
             [
@@ -1068,10 +1067,8 @@ def _decrypt_file(path: Path, passphrase: str) -> Path:
             quiet=True,
         )
         temporary.replace(decrypted)
-        succeeded = True
     finally:
-        if not succeeded:
-            temporary.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
     path.unlink()
     return decrypted
 
@@ -1544,28 +1541,9 @@ def _to_ci_pro_rock_artifact(
         raise OpcliError(msg)
 
     _encrypt_file(rock_path, passphrase)
-    artifact_name = f"built-rock-{rock.name}-{build.arch}"
-    logger.info(
-        "Encrypted Ubuntu Pro rock '%s' for artifact output (artifact=%s)",
-        rock.name,
-        artifact_name,
-    )
-    return GeneratedRock(
-        name=rock.name,
-        **{"rockcraft-yaml": rock.rockcraft_yaml},
-        builds=[
-            RockOutput.model_validate(
-                {
-                    "arch": build.arch,
-                    "file": build.file,
-                    "artifact": artifact_name,
-                    "run-id": ci.run_id,
-                    "encrypted": True,
-                }
-            )
-        ],
-        pro=rock.pro,
-    )
+    result = _to_ci_rock_artifact(rock, ci)
+    result.builds[0].encrypted = True
+    return result
 
 
 def _encrypt_file(path: Path, passphrase: str) -> Path:

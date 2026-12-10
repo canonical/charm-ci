@@ -30,16 +30,6 @@ Entries for releases prior to `v0.0.1-alpha.9` are not backfilled here; see the
 
 ### Fixed
 
-- `opcli artifacts fetch` no longer fails with "Multiple encrypted rock files
-  found" after a previous fetch failed to decrypt an Ubuntu Pro rock. Each
-  build's ciphertext is now identified by its own manifest file name, so
-  ciphertext retained by that failed fetch is ignored instead of being treated
-  as a second file for the current download. Multiple ciphertexts for the
-  current build still raise. (#165)
-- The Ubuntu Pro LXD guest-attachment restore step now restarts LXD (and waits
-  for it) after restoring the previous `lxd_guest_attach` value, matching the
-  Rockcraft Pro-rock guide, so the restored setting actually takes effect on
-  reused runners. (#165)
 - Add the repository configuration for syncing `charm-ci` GitHub issues to the
   `CharmCI` component in the `ISD` Jira project. Bug report and enhancement
   issue forms apply the GitHub labels used to select the Jira issue type.
