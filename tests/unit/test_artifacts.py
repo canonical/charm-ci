@@ -13,7 +13,6 @@ import pytest
 import opcli.core.artifacts as _artifacts_mod
 from opcli.core.artifacts import (
     _decrypt_encrypted_rocks,
-    _skip_pro_rocks,
     _skip_pro_rocks_without_passphrase,
     artifacts_build,
     artifacts_collect,
@@ -1988,15 +1987,6 @@ class TestSkipProRocks:
                 ),
             ]
         )
-
-    def test_drops_pro_builds_only(self) -> None:
-        generated = self._generated()
-
-        _skip_pro_rocks(generated)
-
-        assert generated.rocks[0].builds == []
-        assert generated.rocks[0].pro is not None
-        assert generated.rocks[1].builds[0].file == "./plain.rock"
 
     def test_skips_pro_when_passphrase_missing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

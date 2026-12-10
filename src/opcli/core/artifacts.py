@@ -969,27 +969,19 @@ def _download_artifact_archives(
         logger.info("Downloaded artifact '%s'.", name)
 
 
-def _pro_fetch_enabled() -> bool:
-    """Return whether Pro rock artifacts should be fetched and decrypted."""
-    return bool(os.environ.get(_PRO_ARTIFACT_PASSPHRASE_ENV))
-
-
 def _skip_pro_rocks_without_passphrase(generated: ArtifactsGenerated, gen_path: Path) -> None:
     """Drop Pro rock outputs when no passphrase is available to decrypt them."""
-    if _pro_fetch_enabled() or not any(rock.pro is not None for rock in generated.rocks):
+    if os.environ.get(_PRO_ARTIFACT_PASSPHRASE_ENV):
         return
-    _skip_pro_rocks(generated)
+    pro_rocks = [rock for rock in generated.rocks if rock.pro is not None]
+    if not pro_rocks:
+        return
+    for rock in pro_rocks:
+        rock.builds = []
     dump_artifacts_build(generated, gen_path)
     status(
         f"Skipping Ubuntu Pro rock artifacts; set {_PRO_ARTIFACT_PASSPHRASE_ENV} to include them."
     )
-
-
-def _skip_pro_rocks(generated: ArtifactsGenerated) -> None:
-    """Drop Pro rock build outputs so fetch does not need the passphrase."""
-    for rock in generated.rocks:
-        if rock.pro is not None:
-            rock.builds = []
 
 
 def _decrypt_encrypted_rocks(
