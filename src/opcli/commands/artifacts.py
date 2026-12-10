@@ -152,12 +152,7 @@ def fetch(
     and ``opcli spread run`` work without a local build.
     """
     path = artifacts_fetch(
-        Path.cwd(),
-        run_id=run_id,
-        repo=repo,
-        wait=wait,
-        wait_timeout=wait_timeout,
-        arch=arch,
+        Path.cwd(), run_id=run_id, repo=repo, wait=wait, wait_timeout=wait_timeout, arch=arch
     )
     typer.echo(f"Fetched artifacts and updated {path}")
 
