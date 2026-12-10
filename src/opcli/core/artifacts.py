@@ -1106,7 +1106,7 @@ def _pro_args(rock: RockArtifact) -> list[str]:
     """Return the rockcraft ``--pro`` argument for a Pro rock."""
     if rock.pro is None:
         return []
-    return [f"--pro={','.join(rock.pro.services)}"]
+    return [f"--pro={','.join(rock.pro.services)}", "--ignore=unmaintained"]
 
 
 def _build_rock(
