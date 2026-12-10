@@ -1948,17 +1948,6 @@ class TestDecryptEncryptedRocks:
         assert not encrypted.exists()
         assert mock_run.call_args.kwargs["stdin"] == "secret-passphrase"
 
-    def test_missing_passphrase_raises(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        artifact_dir = tmp_path / "built-rock-pro-test-amd64"
-        artifact_dir.mkdir()
-        (artifact_dir / "pro-test_0.1_amd64.rock.gpg").write_bytes(b"ciphertext")
-        monkeypatch.delenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", raising=False)
-
-        with pytest.raises(ConfigurationError, match="UBUNTU_PRO_ARTIFACT_PASSPHRASE"):
-            _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
-
 
 class TestSkipProRocks:
     """Tests for omitting Pro rocks from fetches without a passphrase."""

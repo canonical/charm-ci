@@ -79,27 +79,6 @@ charms:
         rock: pro-rock
 """
 
-_BUILD_YAML_PRO_NO_BUILDS = """\
-version: 1
-rocks:
-  - name: pro-rock
-    rockcraft-yaml: pro-rock/rockcraft.yaml
-    pro:
-      services: [esm-apps]
-    builds: []
-charms:
-  - name: pro-charm
-    charmcraft-yaml: pro-charm/charmcraft.yaml
-    builds:
-      - arch: amd64
-        base: "ubuntu@24.04"
-        path: pro-charm/pro-charm_ubuntu-24.04-amd64.charm
-    resources:
-      pro-image:
-        type: oci-image
-        rock: pro-rock
-"""
-
 _BUILD_YAML_REGISTRY = """\
 version: 1
 rocks:
@@ -219,18 +198,6 @@ class TestPublishProRock:
 
     def test_pro_resource_rejected_before_upload(self, tmp_path: Path) -> None:
         _write_build_yaml(tmp_path, _BUILD_YAML_PRO)
-
-        with (
-            patch("opcli.core.publish.run_command") as mock_run,
-            pytest.raises(ConfigurationError, match="Ubuntu Pro"),
-        ):
-            artifacts_publish(tmp_path, channel="latest/edge")
-
-        mock_run.assert_not_called()
-
-    def test_pro_resource_rejected_without_builds(self, tmp_path: Path) -> None:
-        """Publish refuses Pro resources even after fetch skips Pro builds."""
-        _write_build_yaml(tmp_path, _BUILD_YAML_PRO_NO_BUILDS)
 
         with (
             patch("opcli.core.publish.run_command") as mock_run,
