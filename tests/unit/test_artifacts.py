@@ -1978,46 +1978,12 @@ class TestDecryptEncryptedRocks:
             output.write_bytes(b"plaintext")
             return SubprocessResult(stdout="", stderr="", returncode=0)
 
-        gen_path = tmp_path / "build" / "artifacts.build.yaml"
         with patch("opcli.core.artifacts.run_command", side_effect=fake_run) as mock_run:
-            _decrypt_encrypted_rocks(
-                tmp_path, self._generated(), {"built-rock-pro-test-amd64"}, gen_path
-            )
+            _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
 
         assert (nested_dir / "pro-test_0.1_amd64.rock").read_bytes() == b"plaintext"
         assert not encrypted.exists()
         assert mock_run.call_args.kwargs["stdin"] == "secret-passphrase"
-
-    def test_records_exact_path_and_localization_keeps_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A newer fetch must not localize a stale plaintext from an older run."""
-        artifact_dir = tmp_path / "built-rock-pro-test-amd64"
-        artifact_dir.mkdir()
-        (artifact_dir / "pro-test_0.0_amd64.rock").write_bytes(b"stale")
-        encrypted = artifact_dir / "pro-test_0.2_amd64.rock.gpg"
-        encrypted.write_bytes(b"ciphertext")
-        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
-
-        def fake_run(cmd: list[str], **kwargs: object) -> SubprocessResult:
-            output = Path(cmd[cmd.index("-o") + 1])
-            output.write_bytes(b"fresh")
-            return SubprocessResult(stdout="", stderr="", returncode=0)
-
-        gen_path = tmp_path / "build" / "artifacts.build.yaml"
-        with patch("opcli.core.artifacts.run_command", side_effect=fake_run):
-            _decrypt_encrypted_rocks(
-                tmp_path, self._generated(), {"built-rock-pro-test-amd64"}, gen_path
-            )
-
-        expected = "./built-rock-pro-test-amd64/pro-test_0.2_amd64.rock"
-        fresh = tmp_path / "built-rock-pro-test-amd64" / "pro-test_0.2_amd64.rock"
-        assert load_artifacts_build(gen_path).rocks[0].builds[0].file == expected
-        assert fresh.read_bytes() == b"fresh"
-
-        artifacts_localize(tmp_path)
-
-        assert load_artifacts_build(gen_path).rocks[0].builds[0].file == expected
 
     def test_failed_decryption_leaves_no_plaintext(self, tmp_path: Path) -> None:
         """GPG integrity failures must not leave an apparently usable rock."""
@@ -2037,6 +2003,84 @@ class TestDecryptEncryptedRocks:
         assert not (tmp_path / "pro-test_0.1_amd64.rock").exists()
         assert not (tmp_path / ".pro-test_0.1_amd64.rock.tmp").exists()
         assert encrypted.exists()
+
+    def test_ciphertext_from_an_earlier_fetch_is_not_treated_as_a_duplicate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only this build's own ciphertext is decrypted, not stale leftovers.
+
+        A ciphertext retained by an earlier failed fetch (see
+        ``test_failed_decryption_leaves_no_plaintext``) must not be mistaken
+        for a second encrypted file belonging to the current download.
+        """
+        artifact_dir = tmp_path / "built-rock-pro-test-amd64"
+        artifact_dir.mkdir()
+        # Retained by an earlier fetch of a different version that failed.
+        stale = artifact_dir / "pro-test_0.0_amd64.rock.gpg"
+        stale.write_bytes(b"stale ciphertext")
+        current = artifact_dir / "pro-test_0.1_amd64.rock.gpg"
+        current.write_bytes(b"ciphertext")
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
+
+        def fake_run(cmd: list[str], **kwargs: object) -> SubprocessResult:
+            output = Path(cmd[cmd.index("-o") + 1])
+            output.write_bytes(b"fresh")
+            return SubprocessResult(stdout="", stderr="", returncode=0)
+
+        with patch("opcli.core.artifacts.run_command", side_effect=fake_run):
+            _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
+
+        assert (artifact_dir / "pro-test_0.1_amd64.rock").read_bytes() == b"fresh"
+        assert not current.exists()
+        # The unrelated leftover is neither decrypted nor deleted.
+        assert stale.read_bytes() == b"stale ciphertext"
+        assert not (artifact_dir / "pro-test_0.0_amd64.rock").exists()
+
+    def test_duplicate_ciphertext_for_the_current_build_still_errors(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two copies of this build's ciphertext remain an error, not a guess."""
+        artifact_dir = tmp_path / "built-rock-pro-test-amd64"
+        nested_dir = artifact_dir / "pro_rock"
+        nested_dir.mkdir(parents=True)
+        (artifact_dir / "pro-test_0.1_amd64.rock.gpg").write_bytes(b"ciphertext")
+        (nested_dir / "pro-test_0.1_amd64.rock.gpg").write_bytes(b"ciphertext")
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
+
+        with (
+            patch("opcli.core.artifacts.run_command") as mock_run,
+            pytest.raises(ConfigurationError, match="Multiple encrypted rock files"),
+        ):
+            _decrypt_encrypted_rocks(tmp_path, self._generated(), {"built-rock-pro-test-amd64"})
+
+        mock_run.assert_not_called()
+
+    def test_encrypted_build_without_a_file_name_is_an_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without the manifest file name the current ciphertext is unidentifiable."""
+        generated = ArtifactsGenerated(
+            rocks=[
+                GeneratedRock(
+                    name="pro-test",
+                    rockcraft_yaml="rockcraft.yaml",
+                    builds=[
+                        RockOutput(
+                            arch="amd64",
+                            image="ghcr.io/owner/repo/pro-test:abc1234-amd64",
+                            artifact="built-rock-pro-test-amd64",
+                            run_id="1234",
+                            encrypted=True,
+                        )
+                    ],
+                    pro={"services": ["esm-apps"]},
+                )
+            ]
+        )
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
+
+        with pytest.raises(ConfigurationError, match="no source file name"):
+            _decrypt_encrypted_rocks(tmp_path, generated, {"built-rock-pro-test-amd64"})
 
 
 class TestSkipProRocks:
@@ -2090,6 +2134,95 @@ class TestSkipProRocks:
         _skip_pro_rocks_without_passphrase(generated, gen_path)
 
         assert len(generated.rocks[0].builds) == 1
+
+
+class TestProRockRefetch:
+    """Refetching a Pro rock after a failed decryption must use fresh ciphertext."""
+
+    _PLAN_YAML = (
+        "version: 1\n"
+        "rocks:\n"
+        "- name: demo\n"
+        "  rockcraft-yaml: rock/rockcraft.yaml\n"
+        "  pro:\n"
+        "    services: [esm-apps]\n"
+        "  platforms:\n"
+        "  - arch: amd64\n"
+        "charms: []\n"
+        "snaps: []\n"
+    )
+
+    @staticmethod
+    def _partial(version: str) -> str:
+        return (
+            "version: 1\n"
+            "rocks:\n"
+            "- name: demo\n"
+            "  rockcraft-yaml: rock/rockcraft.yaml\n"
+            "  builds:\n"
+            "  - arch: amd64\n"
+            f"    file: ./rock/demo_{version}_amd64.rock\n"
+            "    artifact: built-rock-demo-amd64\n"
+            f"    run-id: '{version}'\n"
+            "    encrypted: true\n"
+            "  pro:\n"
+            "    services: [esm-apps]\n"
+            "charms: []\n"
+            "snaps: []\n"
+        )
+
+    def test_successful_refetch_decrypts_current_ciphertext(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Run B's valid rock is decrypted even though run A left its ciphertext."""
+        write_file(tmp_path / "artifacts.yaml", self._PLAN_YAML)
+        monkeypatch.setenv("UBUNTU_PRO_ARTIFACT_PASSPHRASE", "secret-passphrase")
+        partial_name = "artifacts-build-rock-demo-amd64"
+        artifact_name = "built-rock-demo-amd64"
+        artifact_dir = tmp_path / artifact_name
+        version = "1.0"
+        gpg_calls = 0
+
+        def side_effect(cmd: list[str], **kwargs: object) -> SubprocessResult:
+            nonlocal gpg_calls
+            if cmd[0] == "gpg":
+                gpg_calls += 1
+                output = Path(cmd[cmd.index("-o") + 1])
+                if gpg_calls == 1:
+                    output.write_bytes(b"partial")
+                    raise SubprocessError(["gpg"], 2, "bad integrity")
+                output.write_bytes(b"plaintext")
+                return SubprocessResult(stdout="", stderr="", returncode=0)
+            name = cmd[cmd.index("--name") + 1]
+            dest = Path(cmd[cmd.index("--dir") + 1])
+            if name == partial_name:
+                write_file(dest / "artifacts.build.yaml", self._partial(version))
+            elif name == artifact_name:
+                # upload-artifact keeps the builder's relative path structure.
+                write_file(dest / "rock" / f"demo_{version}_amd64.rock.gpg", "ciphertext")
+            return SubprocessResult(stdout="", stderr="", returncode=0)
+
+        with (
+            patch("opcli.core.artifacts.run_command", side_effect=side_effect),
+            pytest.raises(SubprocessError, match="bad integrity"),
+        ):
+            artifacts_fetch(tmp_path, run_id="111", repo="owner/repo", arch="amd64")
+
+        stale = artifact_dir / "rock" / "demo_1.0_amd64.rock.gpg"
+        assert stale.exists()
+        assert not (artifact_dir / "rock" / "demo_1.0_amd64.rock").exists()
+
+        # A later run of the workflow downloads a valid, different version.
+        version = "2.0"
+        with patch("opcli.core.artifacts.run_command", side_effect=side_effect):
+            gen_path = artifacts_fetch(tmp_path, run_id="222", repo="owner/repo", arch="amd64")
+
+        expected = f"./{artifact_name}/rock/demo_2.0_amd64.rock"
+        assert load_artifacts_build(gen_path).rocks[0].builds[0].file == expected
+        assert (tmp_path / expected.removeprefix("./")).read_bytes() == b"plaintext"
+        assert gpg_calls == 2  # noqa: PLR2004
+        # The earlier failed fetch's ciphertext is left untouched.
+        assert stale.exists()
 
 
 class TestArtifactsFetch:

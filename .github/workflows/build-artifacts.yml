@@ -355,3 +355,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo pro config set "lxd_guest_attach=${PREVIOUS_LXD_GUEST_ATTACH}"
+          # Restoring lxd_guest_attach only takes effect after LXD restarts, as
+          # the Rockcraft Pro-rock guide requires when changing this setting.
+          # waitready guarantees the socket exists again before chmod below.
+          sudo snap restart lxd
+          sudo lxd waitready
+          # Restarting LXD recreates the socket with its default permissions.
+          sudo chmod 0666 /var/snap/lxd/common/lxd/unix.socket

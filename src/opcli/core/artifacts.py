@@ -739,7 +739,7 @@ def _artifacts_fetch_all_arches(
     _skip_pro_rocks_without_passphrase(generated, gen_path)
     seen_artifacts = _all_artifact_archives(generated)
     _download_artifact_archives(root, run_id, repo, seen_artifacts)
-    _decrypt_encrypted_rocks(root, generated, seen_artifacts, gen_path)
+    _decrypt_encrypted_rocks(root, generated, seen_artifacts)
 
     artifacts_localize(root)
     return gen_path
@@ -788,7 +788,7 @@ def _artifacts_fetch_by_arch(  # noqa: PLR0913
     _skip_pro_rocks_without_passphrase(generated, gen_path)
     seen_artifacts = _arch_artifact_archives(generated, arch)
     _download_artifact_archives(root, run_id, repo, seen_artifacts)
-    _decrypt_encrypted_rocks(root, generated, seen_artifacts, gen_path)
+    _decrypt_encrypted_rocks(root, generated, seen_artifacts)
 
     artifacts_localize(root)
     return gen_path
@@ -985,9 +985,14 @@ def _skip_pro_rocks_without_passphrase(generated: ArtifactsGenerated, gen_path: 
 
 
 def _decrypt_encrypted_rocks(
-    root: Path, generated: ArtifactsGenerated, artifact_names: set[str], gen_path: Path
+    root: Path, generated: ArtifactsGenerated, artifact_names: set[str]
 ) -> None:
-    """Decrypt downloaded Ubuntu Pro rock artifacts and record their exact paths."""
+    """Decrypt this download's Ubuntu Pro rock artifacts.
+
+    Each build's ciphertext is located by its own manifest file name, so a
+    ciphertext retained by an earlier failed fetch cannot be mistaken for the
+    file this fetch just downloaded.
+    """
     encrypted = [
         (rock, build)
         for rock in generated.rocks
@@ -998,13 +1003,23 @@ def _decrypt_encrypted_rocks(
         return
 
     passphrase = _get_pro_passphrase()
-    updated = False
     for rock, build in encrypted:
         if not build.artifact:
             msg = f"Encrypted rock '{rock.name}' has no artifact name to download."
             raise ConfigurationError(msg)
         artifact_dir = _safe_artifact_dir(root, build.artifact)
-        encrypted_files = sorted(artifact_dir.rglob("*.rock.gpg"))
+        if not build.file:
+            msg = (
+                f"Encrypted rock '{rock.name}' has no source file name to identify its ciphertext."
+            )
+            raise ConfigurationError(msg)
+        # The ciphertext is `<manifest-file-basename>.gpg`. Matching on that
+        # deterministic name (rather than globbing every ``*.rock.gpg``)
+        # ignores ciphertext left behind by an earlier, failed fetch of a
+        # different version — which would otherwise be mistaken for a
+        # duplicate of this download's own ciphertext.
+        expected_name = Path(build.file).name + ".gpg"
+        encrypted_files = sorted(artifact_dir.rglob(expected_name))
         if not encrypted_files:
             if any(artifact_dir.rglob("*.rock")):
                 continue
@@ -1019,14 +1034,8 @@ def _decrypt_encrypted_rocks(
                 f"{artifact_dir}; expected exactly one."
             )
             raise ConfigurationError(msg)
-        decrypted = _decrypt_file(encrypted_files[0], passphrase)
-        relative = decrypted.resolve().relative_to(root.resolve())
-        build.file = f"./{relative}"
-        updated = True
+        _decrypt_file(encrypted_files[0], passphrase)
         logger.info("Decrypted Ubuntu Pro rock '%s' (%s)", rock.name, build.arch)
-
-    if updated:
-        dump_artifacts_build(generated, gen_path)
 
 
 def _decrypt_file(path: Path, passphrase: str) -> Path:
@@ -1834,13 +1843,6 @@ def _localize_rock(
     for rock_build in rock.builds:
         if not rock_build.artifact:
             continue
-        if rock_build.encrypted and rock_build.file:
-            recorded = Path(rock_build.file)
-            recorded_path = recorded if recorded.is_absolute() else root / recorded
-            if recorded_path.is_file():
-                # Decryption recorded this build's exact output; keep it rather
-                # than picking a stale .rock left by an earlier fetch.
-                continue
         # Unlike snaps, we do NOT skip when file is set — artifact-mode rocks
         # retain the build-runner file path which won't exist on the test runner.
         # Localization rewrites it to the actual download location.

@@ -90,6 +90,12 @@ def test_pro_rock_build_workflow_invariants() -> None:
         "${{ steps.configure-pro-lxd.outputs.previous }}"
     )
     assert "lxd_guest_attach=${PREVIOUS_LXD_GUEST_ATTACH}" in restore_lxd["run"]
+    # A restored config only takes effect once LXD restarts (rockcraft's
+    # Pro-rock guide), and the restart recreates the socket with default
+    # permissions.
+    assert "sudo snap restart lxd" in restore_lxd["run"]
+    assert "sudo lxd waitready" in restore_lxd["run"]
+    assert "sudo chmod 0666 /var/snap/lxd/common/lxd/unix.socket" in restore_lxd["run"]
 
 
 def test_integration_test_forwards_ubuntu_pro_secrets() -> None:
