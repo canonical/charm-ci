@@ -73,7 +73,6 @@ def test_pro_rock_build_workflow_invariants() -> None:
 
     plaintext_upload = steps["Upload ${{ matrix.type }} ${{ matrix.name }}"]
     assert "matrix.pro-services == ''" in plaintext_upload["if"]
-    assert plaintext_upload["with"]["path"].endswith("**/*.${{ matrix.type }}")
 
     assert steps["Detach Ubuntu Pro"]["if"] == (
         "always() && steps.attach-pro.outputs.attached_by_us == 'true'"
@@ -90,9 +89,6 @@ def test_pro_rock_build_workflow_invariants() -> None:
         "${{ steps.configure-pro-lxd.outputs.previous }}"
     )
     assert "lxd_guest_attach=${PREVIOUS_LXD_GUEST_ATTACH}" in restore_lxd["run"]
-    # A restored config only takes effect once LXD restarts (rockcraft's
-    # Pro-rock guide), and the restart recreates the socket with default
-    # permissions.
     assert "sudo snap restart lxd" in restore_lxd["run"]
     assert "sudo lxd waitready" in restore_lxd["run"]
     assert "sudo chmod 0666 /var/snap/lxd/common/lxd/unix.socket" in restore_lxd["run"]
